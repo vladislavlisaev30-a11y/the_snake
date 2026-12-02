@@ -1,12 +1,19 @@
-from random import randint
+from random import choice
 
 import pygame
 
 # Константы для размеров поля и сетки:
 SCREEN_WIDTH, SCREEN_HEIGHT = 640, 480
 GRID_SIZE = 20
-GRID_WIDTH = SCREEN_WIDTH // GRID_SIZE
-GRID_HEIGHT = SCREEN_HEIGHT // GRID_SIZE
+
+# Полоса интерфейса сверху: кнопки и счёт живут только здесь,
+# поэтому игровое поле с ними никогда не пересекается.
+HUD_HEIGHT = 40
+FIELD_TOP = HUD_HEIGHT
+FIELD_HEIGHT = SCREEN_HEIGHT - HUD_HEIGHT
+
+GRID_WIDTH = SCREEN_WIDTH // GRID_SIZE      # 32 клетки
+GRID_HEIGHT = FIELD_HEIGHT // GRID_SIZE     # 22 клетки
 
 # Направления движения:
 UP = (0, -1)
@@ -14,8 +21,11 @@ DOWN = (0, 1)
 LEFT = (-1, 0)
 RIGHT = (1, 0)
 
-# Цвет фона - тёмно-синий, чтобы поле не сливалось с рамкой окна:
+# Цвет фона игрового поля - тёмно-синий, не чёрный:
 BOARD_BACKGROUND_COLOR = (24, 26, 42)
+
+# Цвет полосы интерфейса:
+HUD_BACKGROUND_COLOR = (34, 37, 58)
 
 # Цвет границы ячейки
 BORDER_COLOR = (93, 216, 228)
@@ -26,12 +36,21 @@ APPLE_COLOR = (255, 0, 0)
 # Цвет змейки
 SNAKE_COLOR = (0, 255, 0)
 
+# Цвет текста интерфейса
+TEXT_COLOR = (255, 255, 255)
+
 # Стартовая скорость движения змейки, кадров в секунду:
 SPEED = 6
 # Прибавка к скорости за каждое съеденное яблоко:
 SPEED_STEP = 1
 # Предельная скорость движения змейки:
 MAX_SPEED = 12
+
+# Сколько яблок одновременно лежит на поле:
+APPLES_COUNT = 3
+
+# Пауза после проигрыша, миллисекунды:
+GAME_OVER_PAUSE_MS = 700
 
 # Настройка игрового окна:
 screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
@@ -41,6 +60,15 @@ pygame.display.set_caption('Змейка')
 
 # Настройка времени:
 clock = pygame.time.Clock()
+
+
+def field_cells():
+    """Возвращает список координат всех клеток игрового поля."""
+    return [
+        (column * GRID_SIZE, FIELD_TOP + row * GRID_SIZE)
+        for column in range(GRID_WIDTH)
+        for row in range(GRID_HEIGHT)
+    ]
 
 
 class GameObject:
@@ -66,16 +94,19 @@ class Apple(GameObject):
             self.randomize_position()
 
     def randomize_position(self, snake_positions=None):
-        """Устанавливает случайное положение яблока на поле."""
+        """Ставит яблоко в случайную свободную клетку поля.
+
+        Возвращает True, если свободная клетка нашлась, и False,
+        если поле занято целиком.
+        """
         occupied = snake_positions or ()
-        while True:
-            position = (
-                randint(0, GRID_WIDTH - 1) * GRID_SIZE,
-                randint(0, GRID_HEIGHT - 1) * GRID_SIZE,
-            )
-            if position not in occupied:
-                self.position = position
-                return
+        free_cells = [
+            cell for cell in field_cells() if cell not in occupied
+        ]
+        if not free_cells:
+            return False
+        self.position = choice(free_cells)
+        return True
 
     def draw(self):
         """Отрисовывает яблоко на игровом поле."""
@@ -91,8 +122,8 @@ class Snake(GameObject):
         """Инициализирует змейку."""
         super().__init__(position, body_color)
         self.apples = []
-        self.last = None
         self.score = 0
+        self.best_score = 0
         self.reset()
         if position is not None:
             self.position = position
@@ -114,11 +145,15 @@ class Snake(GameObject):
         dx, dy = self.direction
         new_head = (
             (cur_head[0] + dx * GRID_SIZE) % SCREEN_WIDTH,
-            (cur_head[1] + dy * GRID_SIZE) % SCREEN_HEIGHT,
+            FIELD_TOP + (cur_head[1] - FIELD_TOP + dy * GRID_SIZE)
+            % FIELD_HEIGHT,
         )
 
-        if new_head in self.positions[2:]:
+        # В клетку хвоста вползать можно: он уезжает в этом же кадре.
+        if new_head in self.positions[1:-1]:
+            self.best_score = max(self.best_score, self.score)
             self.reset()
+            self.game_over_until = pygame.time.get_ticks() + GAME_OVER_PAUSE_MS
             return
 
         self.positions.insert(0, new_head)
@@ -127,12 +162,18 @@ class Snake(GameObject):
         for apple in self.apples:
             if new_head == apple.position:
                 other_positions = [
-                    a.position for a in self.apples if a is not apple
+                    other.position
+                    for other in self.apples
+                    if other is not apple
                 ]
-                apple.randomize_position(self.positions + other_positions)
+                moved = apple.randomize_position(
+                    self.positions + other_positions
+                )
                 self.score += 1
                 self.last = None
                 ate_apple = True
+                if not moved:
+                    self.won = True
                 break
 
         if not ate_apple:
@@ -158,13 +199,18 @@ class Snake(GameObject):
 
     def reset(self):
         """Сбрасывает змейку в начальное состояние."""
-        self.position = ((SCREEN_WIDTH // 2), (SCREEN_HEIGHT // 2))
+        self.position = (
+            (GRID_WIDTH // 2) * GRID_SIZE,
+            FIELD_TOP + (GRID_HEIGHT // 2) * GRID_SIZE,
+        )
         self.positions = [self.position]
         self.length = 1
         self.direction = RIGHT
         self.next_direction = None
         self.last = None
         self.score = 0
+        self.won = False
+        self.game_over_until = 0
         apples = getattr(self, 'apples', [])
         occupied = list(self.positions)
         for apple in apples:
@@ -213,7 +259,7 @@ def draw_buttons(buttons=None):
     for rect, label in ((btn_restart, 'Заново'), (btn_exit, 'Выход')):
         pygame.draw.rect(screen, (70, 70, 70), rect)
         pygame.draw.rect(screen, (255, 255, 255), rect, 1)
-        text = font.render(label, True, (255, 255, 255))
+        text = font.render(label, True, TEXT_COLOR)
         screen.blit(text, text.get_rect(center=rect.center))
 
 
@@ -231,14 +277,43 @@ def handle_buttons(buttons, snake, apples=None):
         if event.button == 1:
             if btn_restart.collidepoint(event.pos):
                 snake.reset()
-                if apples and not getattr(snake, 'apples', None):
-                    occupied = list(snake.positions)
-                    for apple in apples:
-                        apple.randomize_position(occupied)
-                        occupied.append(apple.position)
             elif btn_exit.collidepoint(event.pos):
                 pygame.quit()
                 raise SystemExit
+
+
+def draw_scene(snake, score_font, buttons):
+    """Рисует один кадр: фон, объекты и интерфейс."""
+    screen.fill(HUD_BACKGROUND_COLOR)
+    pygame.draw.rect(
+        screen,
+        BOARD_BACKGROUND_COLOR,
+        (0, FIELD_TOP, SCREEN_WIDTH, FIELD_HEIGHT),
+    )
+    for apple in snake.apples:
+        apple.draw()
+    snake.draw()
+    draw_buttons(buttons)
+    score_text = score_font.render(
+        f'Очки: {snake.score}   Рекорд: {snake.best_score}',
+        True,
+        TEXT_COLOR,
+    )
+    screen.blit(score_text, (10, 12))
+    pygame.display.update()
+
+
+def draw_overlay(text):
+    """Показывает крупную надпись по центру игрового поля."""
+    if not pygame.font.get_init():
+        pygame.font.init()
+    font = pygame.font.SysFont('arial', 36, bold=True)
+    label = font.render(text, True, TEXT_COLOR)
+    rect = label.get_rect(
+        center=(SCREEN_WIDTH // 2, FIELD_TOP + FIELD_HEIGHT // 2)
+    )
+    screen.blit(label, rect)
+    pygame.display.update()
 
 
 def main():
@@ -248,7 +323,7 @@ def main():
     snake = Snake()
     apples = []
     occupied = list(snake.positions)
-    for _ in range(3):
+    for _ in range(APPLES_COUNT):
         apple = Apple()
         apple.randomize_position(occupied)
         occupied.append(apple.position)
@@ -266,18 +341,20 @@ def main():
         handle_keys(snake)
         handle_buttons(buttons, snake, apples)
         pygame.event.clear()
+
+        if snake.won:
+            draw_scene(snake, score_font, buttons)
+            draw_overlay('Победа! R - заново')
+            continue
+
+        if pygame.time.get_ticks() < snake.game_over_until:
+            draw_scene(snake, score_font, buttons)
+            draw_overlay('Game Over')
+            continue
+
         snake.update_direction()
         snake.move()
-        screen.fill(BOARD_BACKGROUND_COLOR)
-        for apple in snake.apples:
-            apple.draw()
-        snake.draw()
-        draw_buttons(buttons)
-        score_text = score_font.render(
-            f'Очки: {snake.score}', True, (255, 255, 255)
-        )
-        screen.blit(score_text, (10, 10))
-        pygame.display.update()
+        draw_scene(snake, score_font, buttons)
 
 
 if __name__ == '__main__':
